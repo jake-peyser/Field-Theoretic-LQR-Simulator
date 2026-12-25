@@ -23,8 +23,8 @@ $$
 &\frac{\partial u}{\partial t} = \kappa \frac{\partial^2 u}{\partial x^2} + B(x)v(t), && 0 < x < L, \quad t > 0 \\
 &u(x,0) = u_0(x), && 0 < x < L \\
 &u(0,t) = 0, && t > 0 \\
-&u(L,t) &= 0, && t > 0 \\
-&\frac{\partial u}{\partial t}(t=0) = 0, && 0 < x < L
+&u(L,t) = 0, && t > 0 \\
+&\frac{\partial u}{\partial t}(x,0) = 0, && 0 < x < L
 \end{aligned}
 $$
 
