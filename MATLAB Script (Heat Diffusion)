@@ -1,0 +1,392 @@
+clc; clear;
+delete(timerfindall('Tag','LQRFieldTimer'));
+delete(findall(groot,'Type','figure','Name','Field-Theoretic Optimal Control'));
+close all;
+
+%% 1. Diffusion equation:  u_t = kappa*u_xx + B(x)*v(t),  u(0,t) = u(L,t) = 0
+L = 1.0;
+kappa = 0.1;
+
+phi_fn = @(i,x) sqrt(2/L).*sin(i*pi*x/L);
+mu_fn  = @(i) -kappa*(i*pi/L)^2;
+
+%% 2. Actuation, initial condition, and target
+actuator = 'matched'; % 'mathced' garuentees controlability around the target
+B_field = @(x) ones(size(x));  % used only when actuator = 'custom'
+
+u0 = @(x) 0.8*sin(pi*x/L) + 0.4*sin(6*pi*x/L) - 0.2*sin(5*pi*x/L);
+u_target = @(x) 0.5*sin(2*pi*x/L).^2 + (L-x).*x;
+
+% Boundary values
+ends = u_target([0;L]).*[1;1];
+g_fn = @(x) ends(1) + (ends(2)-ends(1))*x/L;
+if any(abs(ends) > 1e-10)
+    fprintf('Boundary values set to u(0)=%.4g, u(L)=%.4g\n',ends(1),ends(2));
+end
+
+%% 3. Numerical parameters
+k_modes = 10;
+n_x = 1601;
+
+x_grid = linspace(0,L,n_x)';
+k_idx = (1:k_modes)';
+
+Q_val = 1;     % weight on (u - u_target)^2
+R_val = 1;    % weight on (v - v_ss)^2
+
+T = 10;
+dt = 0.01;
+
+t_eval = (0:dt:T)';
+n_t = numel(t_eval);
+
+%% 4. Modal projection
+[mu_vec,Phi,a0,B_mat,d_vec] = get_modal_projections( ...
+    phi_fn,mu_fn,k_idx,x_grid,B_field, ...
+    @(x) u0(x)-g_fn(x), @(x) u_target(x)-g_fn(x));
+
+Gram = squeeze(trapz(x_grid,reshape(Phi,[n_x,k_modes,1]).* ...
+    reshape(Phi,[n_x,1,k_modes]),1));
+
+orth_err = norm(Gram-eye(k_modes),'fro');
+fprintf('Modal orthonormality error: %.3e\n',orth_err);
+assert(orth_err < 1e-3,'Modal basis is not sufficiently orthonormal.');
+
+switch actuator
+    case 'matched'
+        b_vec = -mu_vec.*d_vec;   % exact in modal space
+    case 'custom'
+        b_vec = B_mat;
+    otherwise
+        error('actuator must be ''matched'' or ''custom''.');
+end
+
+s_vec = -b_vec./mu_vec;           % steady state produced by v = 1
+v_ss = 0;
+if norm(s_vec) > 1e-10
+    v_ss = (s_vec'*d_vec)/(s_vec'*s_vec);   % best constant input
+end
+d_ref = s_vec*v_ss;               % state held by v_ss
+
+%% 5. Hamiltonian system for the error e = a - d_ref
+e0 = a0 - d_ref;
+[U_s,T_11,c0] = build_hamiltonian_and_costate( ...
+    mu_vec,b_vec,Q_val,R_val,e0);
+
+%% 6. Stable-subspace propagation (exact, avoids stiffness)
+z = U_s'*[e0;c0];
+Ad = expm(T_11*dt);
+Z_sim = zeros(k_modes,n_t);
+
+for n = 1:n_t
+    Z_sim(:,n) = z;
+    z = Ad*z;
+end
+
+Y_sim = (U_s*Z_sim).';
+
+A_sim = Y_sim(:,1:k_modes) + d_ref.';
+C_sim = Y_sim(:,k_modes+1:2*k_modes);
+
+% Control: feedback + feedforward
+v_sim = -(1/(2*R_val))*(C_sim*b_vec) + v_ss;
+
+assert(all(isfinite(Y_sim(:))),'Simulation produced non-finite values.');
+
+%% 7. Field reconstruction
+g_grid = g_fn(x_grid);
+u_sim = A_sim*Phi' + g_grid';
+lambda_sim = C_sim*Phi';
+
+u_target_grid = u_target(x_grid).*ones(n_x,1);
+
+field_names = {'State','Costate'};
+field_labels = {'u','\lambda'};
+field_data = {u_sim,lambda_sim};
+field_targets = {u_target_grid,zeros(n_x,1)};
+
+%% 8. Numerical diagnostics
+fprintf('\nSimulation complete.\n');
+fprintf('Retained modes: %d\n',k_modes);
+fprintf('Time samples: %d\n',n_t);
+fprintf('Maximum absolute control: %.5f\n',max(abs(v_sim)));
+fprintf('Steady-state control: %.5f\n',v_ss);
+fprintf('Final state error (L2): %.5e\n', ...
+    sqrt(trapz(x_grid,(u_sim(end,:)'-u_target_grid).^2)));
+fprintf('Best achievable L2 error: %.5e\n', ...
+    sqrt(trapz(x_grid,(Phi*d_ref+g_grid-u_target_grid).^2)));
+fprintf('Target truncation error (L2): %.5e\n', ...
+    sqrt(trapz(x_grid,(Phi*d_vec+g_grid-u_target_grid).^2)));
+fprintf('Final costate norm (L2): %.5e\n', ...
+    sqrt(trapz(x_grid,lambda_sim(end,:)'.^2)));
+fprintf('Initial costate maximum magnitude: %.5e\n',max(abs(c0)));
+
+%% 9. Plot configuration
+set(groot,'defaultAxesFontSize',11);
+set(groot,'defaultTextFontSize',11);
+set(groot,'defaultLegendFontSize',9);
+set(groot,'defaultTextInterpreter','latex');
+set(groot,'defaultLegendInterpreter','latex');
+set(groot,'defaultAxesTickLabelInterpreter','latex');
+
+field_colors = lines(2);
+
+%% 10. Main dashboard
+main_fig = figure('Color','w','WindowStyle','docked', ...
+    'Name','Field-Theoretic Optimal Control','NumberTitle','off');
+main_tab_group = uitabgroup(main_fig);
+
+%% Modal trajectories: slider selects k
+modes_tab = uitab(main_tab_group,'Title','Modes');
+build_mode_tab(modes_tab,t_eval,A_sim,C_sim);
+
+%% Scalar control and actuator shape
+ctrl_tab = uitab(main_tab_group,'Title','Control');
+ax = subplot(2,1,1,'Parent',ctrl_tab);
+plot(ax,t_eval,v_sim,'LineWidth',1.5);
+xlabel(ax,'Time (s)');
+ylabel(ax,'$v(t)$');
+title(ax,'Scalar control input');
+grid(ax,'on');
+
+ax = subplot(2,1,2,'Parent',ctrl_tab);
+plot(ax,x_grid,Phi*b_vec,'LineWidth',1.5);
+xlabel(ax,'Position $x$');
+ylabel(ax,'$B(x)$');
+title(ax,'Actuator shape (retained modes)');
+grid(ax,'on');
+
+%% Field reconstruction
+cat_tab_field = uitab(main_tab_group,'Title','Field Reconstruction');
+field_tab_group = uitabgroup(cat_tab_field);
+movie_timers = cell(numel(field_data),1);
+
+for c = 1:numel(field_data)
+    field_tab = uitab(field_tab_group,'Title',field_names{c});
+    movie_timers{c} = build_movie_tab(field_tab, ...
+        x_grid,t_eval,field_data{c},field_targets{c}, ...
+        field_labels{c},field_colors(c,:));
+end
+
+% Built-in functions only, so this still works after the script is edited
+set(main_fig,'DeleteFcn',@(~,~) delete([movie_timers{:}]));
+
+%% Local functions
+
+function [mu_vec,Phi,a0,B_mat,d_vec] = get_modal_projections( ...
+    phi_fn,mu_fn,k_idx,x_grid,B_field,u0,u_target)
+
+    k_modes = numel(k_idx);
+    n_x = numel(x_grid);
+
+    Phi = zeros(n_x,k_modes);
+    mu_vec = zeros(k_modes,1);
+    a0 = zeros(k_modes,1);
+    d_vec = zeros(k_modes,1);
+
+    u0_vals = u0(x_grid);
+    B_vals = B_field(x_grid);
+    target_vals = u_target(x_grid);
+
+    for i = 1:k_modes
+        Phi(:,i) = phi_fn(k_idx(i),x_grid);
+        mu_vec(i) = mu_fn(k_idx(i));
+        a0(i) = trapz(x_grid,u0_vals.*Phi(:,i));
+        d_vec(i) = trapz(x_grid,target_vals.*Phi(:,i));
+    end
+
+    % B_mat(i) = integral of B*phi_i
+    B_mat = trapz(x_grid,B_vals.*Phi,1).';
+end
+
+function [U_s,T_11,c0] = build_hamiltonian_and_costate( ...
+    mu_vec,b_vec,Q_val,R_val,e0)
+
+    k_modes = numel(mu_vec);
+    M_k = diag(mu_vec);
+
+    H_k = [
+        M_k, -(1/(2*R_val))*(b_vec*b_vec')
+        -2*Q_val*eye(k_modes), -M_k
+    ];
+
+    [U_raw,T_raw] = schur(H_k,'real');
+    [U_k,T_k] = ordschur(U_raw,T_raw,'lhp');
+
+    U_s = U_k(:,1:k_modes);
+    U_u = U_k(:,k_modes+1:2*k_modes);
+    T_11 = T_k(1:k_modes,1:k_modes);
+
+    % Choose c0 so that [e0; c0] lies in the stable subspace
+    rhs = -U_u(1:k_modes,:)'*e0;
+    c0 = lsqminnorm(U_u(k_modes+1:end,:)',rhs);
+
+    residual = norm(U_u'*[e0;c0]);
+    fprintf('Stable-subspace residual: %.3e\n',residual);
+    assert(residual < 1e-7,'Costate initialization failed.');
+end
+
+function build_mode_tab(tab,t,A_sim,C_sim)
+
+    k_modes = size(A_sim,2);
+
+    ax_a = axes('Parent',tab,'Units','normalized', ...
+        'Position',[0.10 0.60 0.85 0.33]);
+    h_a = plot(ax_a,t,A_sim(:,1),'LineWidth',1.5);
+    grid(ax_a,'on');
+
+    ax_c = axes('Parent',tab,'Units','normalized', ...
+        'Position',[0.10 0.19 0.85 0.33]);
+    h_c = plot(ax_c,t,C_sim(:,1),'LineWidth',1.5, ...
+        'Color',[0.85 0.33 0.10]);
+    grid(ax_c,'on');
+    xlabel(ax_c,'Time (s)');
+
+    k_text = uicontrol('Parent',tab,'Style','text', ...
+        'Units','normalized','Position',[0.86 0.04 0.10 0.045]);
+
+    uicontrol('Parent',tab,'Style','slider', ...
+        'Units','normalized','Position',[0.10 0.045 0.74 0.045], ...
+        'Min',1,'Max',k_modes,'Value',1, ...
+        'SliderStep',[1 5]/(k_modes-1), ...
+        'Callback',@select_mode);
+
+    show_mode(1);
+
+    function select_mode(src,~)
+        k = round(src.Value);
+        src.Value = k;
+        show_mode(k);
+    end
+
+    function show_mode(k)
+        set(h_a,'YData',A_sim(:,k));
+        set(h_c,'YData',C_sim(:,k));
+        ylabel(ax_a,sprintf('$a_{%d}(t)$',k));
+        ylabel(ax_c,sprintf('$c_{%d}(t)$',k));
+        title(ax_a,sprintf('Mode %d',k));
+        k_text.String = sprintf('k = %d',k);
+    end
+end
+
+function movie_timer = build_movie_tab( ...
+    tab,x_grid,t,field_data,target_profile,field_label,line_color)
+
+    n_t = numel(t);
+    frame = 1;
+
+    ax = axes('Parent',tab,'Units','normalized', ...
+        'Position',[0.10 0.25 0.85 0.68]);
+    hold(ax,'on');
+
+    plot(ax,x_grid,target_profile,'k--','LineWidth',1.5, ...
+        'DisplayName','Target');
+    h_line = plot(ax,x_grid,field_data(1,:),'Color',line_color, ...
+        'LineWidth',2,'DisplayName','Field');
+    hold(ax,'off');
+
+    xlim(ax,[x_grid(1),x_grid(end)]);
+
+    y_min = min([field_data(:);target_profile(:)]);
+    y_max = max([field_data(:);target_profile(:)]);
+    y_pad = 0.1*max(y_max-y_min,1e-8);
+    ylim(ax,[y_min-y_pad,y_max+y_pad]);
+
+    xlabel(ax,'Position $x$');
+    ylabel(ax,sprintf('$%s(x,t)$',field_label));
+    title(ax,sprintf('$%s$: t = %.2f s',field_label,t(1)));
+    legend(ax,'Location','best');
+    grid(ax,'on');
+    box(ax,'on');
+
+    slider = uicontrol('Parent',tab,'Style','slider', ...
+        'Units','normalized','Position',[0.08 0.10 0.53 0.055], ...
+        'Min',1,'Max',n_t,'Value',1, ...
+        'SliderStep',[1/(n_t-1),min(10/(n_t-1),1)]);
+
+    play_btn = uicontrol('Parent',tab,'Style','pushbutton', ...
+        'Units','normalized','Position',[0.64 0.09 0.09 0.07], ...
+        'String','Play','Callback',@toggle_play);
+
+    uicontrol('Parent',tab,'Style','pushbutton', ...
+        'Units','normalized','Position',[0.75 0.09 0.11 0.07], ...
+        'String','Restart','Callback',@restart_play);
+
+    uicontrol('Parent',tab,'Style','pushbutton', ...
+        'Units','normalized','Position',[0.88 0.09 0.09 0.07], ...
+        'String','Stop','Callback',@stop_play);
+
+    movie_timer = timer('ExecutionMode','fixedRate','Period',0.03, ...
+        'BusyMode','drop','TimerFcn',@advance_frame, ...
+        'Tag','LQRFieldTimer');
+
+    slider.Callback = @select_frame;
+
+    function show_frame()
+        if ~isgraphics(ax)
+            return;
+        end
+        set(h_line,'YData',field_data(frame,:));
+        title(ax,sprintf('$%s$: t = %.2f s',field_label,t(frame)));
+        slider.Value = frame;
+        drawnow limitrate;
+    end
+
+    function advance_frame(~,~)
+        if ~isgraphics(ax)
+            stop_play();
+            return;
+        end
+        frame = frame+1;
+        if frame >= n_t
+            frame = n_t;
+            show_frame();
+            stop(movie_timer);
+            play_btn.String = 'Play';
+            return;
+        end
+        show_frame();
+    end
+
+    function toggle_play(~,~)
+        if strcmp(movie_timer.Running,'on')
+            stop(movie_timer);
+            play_btn.String = 'Play';
+        else
+            if frame >= n_t
+                frame = 1;
+                show_frame();
+            end
+            play_btn.String = 'Pause';
+            start(movie_timer);
+        end
+    end
+
+    function restart_play(~,~)
+        if strcmp(movie_timer.Running,'on')
+            stop(movie_timer);
+        end
+        frame = 1;
+        show_frame();
+        play_btn.String = 'Pause';
+        start(movie_timer);
+    end
+
+    function stop_play(varargin)
+        if isvalid(movie_timer) && strcmp(movie_timer.Running,'on')
+            stop(movie_timer);
+        end
+        if isgraphics(play_btn)
+            play_btn.String = 'Play';
+        end
+    end
+
+    function select_frame(src,~)
+        if strcmp(movie_timer.Running,'on')
+            stop(movie_timer);
+        end
+        play_btn.String = 'Play';
+        frame = max(1,min(n_t,round(src.Value)));
+        show_frame();
+    end
+end
