@@ -20,11 +20,11 @@ As an example, the one-dimensional heat profile of an object was considered and 
 
 $$
 \begin{aligned}
-\frac{\partial u}{\partial t}(x,t) &= \kappa \frac{\partial^2 u}{\partial x^2}(x,t) + B(x)v(t), && 0 < x < L, \quad t > 0 \\
-u(x,0) &= u_0(x), && 0 < x < L \\
-u(0,t) &= 0, && t > 0 \\
-u(L,t) &= 0, && t > 0 \\
-\frac{\partial u}{\partial t}(x,0) &= 0, && 0 < x < L
+&\frac{\partial u}{\partial t}(x,t) = \kappa \frac{\partial^2 u}{\partial x^2}(x,t) + B(x)v(t), && 0 < x < L, \quad t > 0 \\
+&u(x,0) = u_0(x), && 0 < x < L \\
+&u(0,t) = 0, && t > 0 \\
+&u(L,t) = 0, && t > 0 \\
+&\frac{\partial u}{\partial t}(x,0) = 0, && 0 < x < L
 \end{aligned}
 $$
 
