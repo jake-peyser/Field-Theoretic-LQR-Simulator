@@ -1,6 +1,6 @@
 # Field-Theoretic LQR Simulator
 
-As a personal project motivated by taking Cooper Union's Boundary Value Problems (BVP) course (MA401, Prof. Robert Smyth), field-theoretic optimal control was applied to drive a continuous field (e.g., a heat profile) toward a desired configuration via an admissible control input.
+As a personal project motivated by taking Cooper Union's Boundary Value Problems (BVP) course (MA401, Prof. Robert Smyth), field-theoretic optimal control was applied to drive a continuous field (e.g., a heat profile) toward a desired configuration via an admissible control input. I've included my own notes on the subject in the attached files.
 
 As an example, the one-dimensional heat profile of an object was considered and modeled by the heat diffusion equation, which is a linear PDE. To drive the heat profile toward a target state, an external heat flux is applied according to a predetermined spatial distribution. By optimally choosing the external heat flux at each instant—assuming the system is controllable—the desired state is achieved.
 
